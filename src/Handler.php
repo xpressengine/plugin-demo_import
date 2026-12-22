@@ -19,6 +19,8 @@ use Xpressengine\Permission\Grant;
 use Xpressengine\Plugins\DemoImport\Exceptions\ExistThemeNameException;
 use Xpressengine\Routing\InstanceRoute;
 use Xpressengine\Skin\SkinHandler;
+use Xpressengine\Theme\Stores\ThemeInstanceStore;
+use Xpressengine\Theme\ThemeEntity;
 use Xpressengine\Theme\ThemeHandler;
 use XeMenu;
 use XeSite;
@@ -59,14 +61,14 @@ class Handler
     {
         $demoSupplyThemes = [];
 
-        /** @var ThemeHandler $themeHandler */
-        $themeHandler = app('xe.theme');
+        foreach (app(ThemeHandler::class)->getAllTheme() as $theme) {
+            if (!$theme instanceof ThemeEntity) {
+                continue;
+            }
 
-        $themes = $themeHandler->getAllTheme();
-        foreach ($themes as $theme) {
-            $themeObject = $theme->getObject();
-
-            if (method_exists($themeObject, $this->supportMethodNames['theme']) == true) {
+            $themeObject = $theme->getTheme();
+            if (method_exists($themeObject, $this->supportMethodNames['theme'])
+                && method_exists($themeObject, $this->supportMethodNames['menuItems'])) {
                 $demoSupplyThemes[] = $theme;
             }
         }
@@ -77,14 +79,16 @@ class Handler
     public function storeDemoData($themeId)
     {
         $theme = $this->getTheme($themeId);
+        $themeObject = $theme->getTheme();
+        $this->themeConfigs = [];
+        $this->menuItemIds = [];
 
         $menu = $this->createMenu($theme);
         $this->menuId = $menu->id;
 
-        $this->storeThemeConfig($theme, $theme->{$this->supportMethodNames['theme']}());
+        $this->storeThemeConfig($theme, $themeObject->{$this->supportMethodNames['theme']}());
         $this->setMenuTheme($menu);
 
-        $themeObject = $theme->getObject();
         $this->createMenuItems($theme->getTitle(), $menu, $themeObject->{$this->supportMethodNames['menuItems']}());
 
         if (method_exists($themeObject, $this->supportMethodNames['board']) == true) {
@@ -113,46 +117,35 @@ class Handler
 
     protected function getTheme($themeId)
     {
-        /** @var ThemeHandler $themeHandler */
-        $themeHandler = app('xe.theme');
+        $match = null;
+        foreach ($this->getDemoSupplyThemes() as $theme) {
+            if ($theme->getId() !== $themeId) {
+                continue;
+            }
 
-        $themes = $themeHandler->getAllTheme();
+            if ($match !== null) {
+                throw new ExistThemeNameException();
+            }
 
-        $targetThemes = array_where($themes, function ($theme) use ($themeId) {
-            return $theme->getObject()->getId() == $themeId;
-        });
-
-        if (count($targetThemes) > 1) {
-            throw new ExistThemeNameException();
+            $match = $theme;
         }
 
-        $theme = array_shift($targetThemes);
+        abort_if($match === null, 404);
 
-        return $theme;
+        return $match;
     }
 
     protected function storeThemeConfig($theme, $themeConfigs)
     {
-        /** @var ThemeHandler $themeHandler */
-        $themeHandler = app('xe.theme');
-
-        $configs = $themeHandler->getThemeConfigList($theme->getId());
-        $newId = 0;
-
-        if (count($configs) > 0) {
-            $last = array_pop($configs);
-            $lastId = $last->name;
-
-            $prefix = $themeHandler->getConfigId($theme->getId());
-            $id = str_replace([$prefix, $themeHandler->configDelimiter], '', $lastId);
-
-            $newId = (int)$id + 1;
-        }
+        $themeHandler = app(ThemeHandler::class);
+        $instances = app(ThemeInstanceStore::class);
+        $componentId = $theme->getId();
 
         foreach ($themeConfigs as $configName => $config) {
-            $this->themeConfigs[$configName] = $theme->getId() . $themeHandler->configDelimiter . $newId++;
-
-            app('xe.theme')->setThemeConfig($this->themeConfigs[$configName], $config);
+            $id = $instances->resolveNextThemeInstanceId($componentId);
+            $config['_configId'] = $id;
+            $themeHandler->setThemeInstancePayload($id, $config);
+            $this->themeConfigs[$configName] = $id;
         }
     }
 
